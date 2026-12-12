@@ -73,6 +73,9 @@
         .order-item { display: flex; align-items: center; gap: 5px; background: #3a3a3c; padding: 6px; border-radius: 8px; margin-bottom: 5px; }
         .player-sel { flex: 3; background: #1c1c1e; color: white; border: 1px solid #555; padding: 6px; border-radius: 4px; font-size: 14px; }
         .pos-sel { flex: 1.5; background: #222; color: #FFD700; border: 1px solid #555; padding: 6px; border-radius: 4px; font-size: 12px; }
+        .batter-ctrl-row { display: flex; gap: 6px; margin-top: 8px; margin-bottom: 6px; }
+        .btn-add-batter { flex: 2; background: #32D74B; color: black; border: none; padding: 10px; border-radius: 6px; font-weight: bold; font-size: 14px; cursor: pointer; }
+        .btn-del-batter { flex: 1; background: #FF453A; color: white; border: none; padding: 10px; border-radius: 6px; font-weight: bold; font-size: 13px; cursor: pointer; }
 
         .reset-btn { border:none; padding:8px; border-radius:5px; color:white; font-weight:bold; cursor:pointer; }
     </style>
@@ -261,13 +264,9 @@
     let currentMainTab = 'score';
 
     // ── Firebase Realtime Database (PeerJS 대체) ───────────────────────────────────
-    // 컨트롤러는 rooms/{room}/score(전체 상태)와 rooms/{room}/lineup(라인업 HTML)에 '쓰기'만 한다.
-    // 서버가 값을 보관하고, 방송 앱의 뷰어(세로형/가로형 모두)가 그 값을 구독한다 →
-    // 뷰어를 새로고침/재시작해도 접속 즉시 최신 상태를 받으므로 '연결 수립·재동기화 요청·ID 충돌'이 없다.
-    // 쓰기는 오프라인이어도 큐에 쌓였다가 연결되면 자동 전송된다. 끊김/재연결은 Firebase SDK가 자동 처리.
     let fbDb = null, fbBase = null;
     let fbConnected = false;
-    let fbViewers = {};          // 현재 접속 중인 뷰어들(rooms/{room}/viewers)
+    let fbViewers = {};
     let fbFirstSync = true;
 
     function viewerCount() { return Object.keys(fbViewers || {}).length; }
@@ -293,7 +292,6 @@
         else setLinkStatus(false, '서버 연결됨 · 방송 앱 대기 중 (켜면 자동 반영)');
     }
 
-    // 현재 점수 상태/라인업을 서버에 기록(뷰어들이 즉시 수신)
     function pushScore() {
         if (!fbBase) return false;
         try { fbBase.child('score').set(JSON.parse(JSON.stringify(scoreState))); return true; } catch (e) { return false; }
@@ -303,7 +301,6 @@
         try { fbBase.child('lineup').set({ html: html, t: firebase.database.ServerValue.TIMESTAMP }); return true; } catch (e) { return false; }
     }
 
-    // 첫 연결: 이 브라우저에 오늘 상태가 없으면(새 기기/새 날짜) 서버의 오늘 상태를 이어받고, 아니면 로컬 상태를 서버에 올림
     function onFirstConnect() {
         if (!fbFirstSync) return;
         fbFirstSync = false;
@@ -338,13 +335,11 @@
         refreshStatus();
     }
 
-    // 🔄 버튼: 서버 연결을 한 번 껐다 켬
     function reconnectRealtime() {
         try { if (fbDb) { fbDb.goOffline(); setTimeout(() => { try { fbDb.goOnline(); } catch (e) {} }, 300); } } catch (e) {}
         refreshStatus();
     }
 
-    // 백그라운드 복귀/네트워크 복구: 연결을 즉시 깨워 줌(자동 재접속을 앞당김)
     function onResume() { try { if (fbDb) fbDb.goOnline(); } catch (e) {} refreshStatus(); }
     document.addEventListener('visibilitychange', () => { if (!document.hidden) onResume(); });
     window.addEventListener('online', onResume);
@@ -401,10 +396,10 @@
         scoreState.logoB = document.getElementById('logoB').value.trim();
         localStorage.setItem('bb_logo_a', scoreState.logoA);
         localStorage.setItem('bb_logo_b', scoreState.logoB);
-        scoreState.dateStr = dateStr;   // 새 기기/새 날짜 판별용(첫 연결 때 서버 상태 이어받기)
+        scoreState.dateStr = dateStr;
         localStorage.setItem(SCORE_KEY, JSON.stringify(scoreState));
         updateScoreUI();
-        pushScore();   // 서버에 기록 → 방송 앱 뷰어가 즉시 수신(오프라인이면 큐에 쌓였다가 연결 시 전송)
+        pushScore();
     }
 
     function updateScoreUI() {
@@ -433,6 +428,7 @@
         document.getElementById('batter-nav-group').style.display = scoreState.gameMode === 'offense' ? 'flex' : 'none';
 
         const curL = lineupState[scoreState.currentClass];
+        if (curL.activeIdx >= curL.list.length) curL.activeIdx = 0;
         const curB = curL.list[curL.activeIdx];
         document.getElementById('live-batter-name').innerText = scoreState.gameMode === 'offense' ? `${curL.activeIdx+1}.${curB.name}(${curB.pos})` : `P.${curL.pName} (${curL.pCount}구)`;
     }
@@ -440,17 +436,20 @@
     function changeGameClass(cls) { scoreState.currentClass = cls; updateScoreState(); sendLineupData(); }
     function setGameMode(m) { scoreState.gameMode = m; updateScoreState(); sendLineupData(); }
 
+    // 💡 등록된 전체 타자 수(9명, 10명, 11명, 12명...)에 맞춰 순환
     function nextBatter() {
         if(scoreState.gameMode === 'offense') {
-            lineupState[scoreState.currentClass].activeIdx = (lineupState[scoreState.currentClass].activeIdx + 1) % 9;
+            const total = lineupState[scoreState.currentClass].list.length;
+            lineupState[scoreState.currentClass].activeIdx = (lineupState[scoreState.currentClass].activeIdx + 1) % total;
         }
         saveLineup(); sendLineupData(); updateScoreUI();
     }
 
-    // 💡 이전 타자 기능 추가
+    // 💡 이전 타자 순환도 전체 타자 수에 맞춰 동작
     function prevBatter() {
         if(scoreState.gameMode === 'offense') {
-            lineupState[scoreState.currentClass].activeIdx = (lineupState[scoreState.currentClass].activeIdx - 1 + 9) % 9;
+            const total = lineupState[scoreState.currentClass].list.length;
+            lineupState[scoreState.currentClass].activeIdx = (lineupState[scoreState.currentClass].activeIdx - 1 + total) % total;
         }
         saveLineup(); sendLineupData(); updateScoreUI();
     }
@@ -459,7 +458,7 @@
         if(scoreState.gameMode === 'offense') {
             const b = lineupState[scoreState.currentClass].list[lineupState[scoreState.currentClass].activeIdx];
             if(b.results.length < 5) b.results.push(r);
-            resetBS(); // 출루/타격 시 카운트 초기화
+            resetBS();
         } else {
             lineupState[scoreState.currentClass].pCount++;
         }
@@ -483,18 +482,59 @@
         input.value = ""; renderLineupSetup(currentCls);
     }
 
+    // 💡 10번, 11번, 12번... 타자 추가 기능
+    function addBatterSlot(cls) {
+        const list = lineupState[cls].list;
+        const nextIdx = list.length;
+        const defaultName = PLAYERS[cls][nextIdx] || PLAYERS[cls][0] || '선수';
+        list.push({ name: defaultName, pos: 'DH', results: [] });
+        saveLineup();
+        renderLineupSetup(cls);
+        if (scoreState.currentClass === cls) {
+            sendLineupData();
+            updateScoreUI();
+        }
+    }
+
+    // 💡 10번 이상 추가된 마지막 타자 삭제 기능 (최소 9번까지는 유지)
+    function removeLastBatterSlot(cls) {
+        const list = lineupState[cls].list;
+        if (list.length <= 9) return;
+        list.pop();
+        if (lineupState[cls].activeIdx >= list.length) {
+            lineupState[cls].activeIdx = list.length - 1;
+        }
+        saveLineup();
+        renderLineupSetup(cls);
+        if (scoreState.currentClass === cls) {
+            sendLineupData();
+            updateScoreUI();
+        }
+    }
+
     function renderLineupSetup(cls) {
-        document.getElementById('lineup-title').innerText = cls + " 라인업 명단 관리";
+        const list = lineupState[cls].list;
+        document.getElementById('lineup-title').innerText = `${cls} 라인업 명단 관리 (${list.length}타순)`;
         const container = document.getElementById('lineup-list');
         container.innerHTML = "";
-        lineupState[cls].list.forEach((p, i) => {
+        list.forEach((p, i) => {
             const div = document.createElement('div');
             div.className = "order-item";
             let pOpt = PLAYERS[cls].map(name => `<option value="${name}" ${p.name===name?'selected':''}>${name}</option>`).join('');
             let posOpt = POSITIONS.map(pos => `<option value="${pos}" ${p.pos===pos?'selected':''}>${pos}</option>`).join('');
-            div.innerHTML = `<span style="width:20px; font-weight:bold; color:#0A84FF;">${i+1}</span><select class="player-sel" onchange="editPlayer('${cls}',${i},'name',this.value)">${pOpt}</select><select class="pos-sel" onchange="editPlayer('${cls}',${i},'pos',this.value)">${posOpt}</select>`;
+            div.innerHTML = `<span style="width:24px; font-weight:bold; color:#0A84FF;">${i+1}</span><select class="player-sel" onchange="editPlayer('${cls}',${i},'name',this.value)">${pOpt}</select><select class="pos-sel" onchange="editPlayer('${cls}',${i},'pos',this.value)">${posOpt}</select>`;
             container.appendChild(div);
         });
+
+        // 💡 타자 추가 / 마지막 타자 삭제 버튼 영역
+        const ctrlRow = document.createElement('div');
+        ctrlRow.className = "batter-ctrl-row";
+        ctrlRow.innerHTML = `
+            <button class="btn-add-batter" onclick="addBatterSlot('${cls}')">+ ${list.length + 1}번 타자 추가</button>
+            ${list.length > 9 ? `<button class="btn-del-batter" onclick="removeLastBatterSlot('${cls}')">- ${list.length}번 삭제</button>` : ''}
+        `;
+        container.appendChild(ctrlRow);
+
         const pdiv = document.createElement('div');
         pdiv.className = "card"; pdiv.style.marginTop = "10px";
         let pListOpt = PLAYERS[cls].map(name => `<option value="${name}" ${lineupState[cls].pName===name?'selected':''}>${name}</option>`).join('');
@@ -522,6 +562,7 @@
 
     function sendLineupData() {
         const curL = lineupState[scoreState.currentClass];
+        if (curL.activeIdx >= curL.list.length) curL.activeIdx = 0;
         let html = "";
         if(scoreState.gameMode === 'offense') {
             const b = curL.list[curL.activeIdx];
@@ -541,7 +582,7 @@
     }
 
     function startController() {
-        startRealtime();   // Firebase 연결(끊김/재연결은 SDK가 자동 처리 — 2초 점검/5초 하트비트 불필요)
+        startRealtime();
         setMainTab('score');
     }
 
@@ -557,7 +598,6 @@
         }
     }
 
-    // 같은 탭에서 이미 인증했으면(새로고침 등) 다시 묻지 않음. 새 방문자/새 탭은 매번 입력.
     if (sessionStorage.getItem('ctrl_auth') === todayCode()) {
         document.getElementById('gate').style.display = 'none';
         startController();
